@@ -21,6 +21,8 @@
   * **下拉快捷磁贴（Quick Settings Tile）**：在系统控制中心一键开关隧道；
   * **暗黑 / 浅色双主题**：自动跟随系统外观，支持日志关键词过滤与开机自启。
 
+* **应用内检查更新**：直接对接本仓库 GitHub Releases，同时比对应用版本与内置 `frpc` 内核版本，支持一键下载并调起系统安装器覆盖升级。
+
 ## 快速上手
 
 1. 前往 [Releases](https://github.com/violetfreesia/frp-for-android/releases) 或 [Actions Artifacts](https://github.com/violetfreesia/frp-for-android/actions/workflows/build.yml) 下载最新 `arm64` APK 并安装。
@@ -37,8 +39,8 @@
 环境要求：JDK 17、Android SDK（API 35）。
 
 ```bash
-# 1. 下载官方 frpc ARM64 内核（可传入任意版本号，默认 0.72.1）
-./scripts/download-frpc.sh 0.72.1
+# 1. 下载官方最新版 frpc ARM64 内核（默认 latest，也可传入指定版本如 0.72.1）
+./scripts/download-frpc.sh latest
 
 # 2. 运行单元测试并打包 Release APK（已启用 R8 瘦身）
 ./gradlew testDebugUnitTest assembleRelease
@@ -46,12 +48,14 @@
 
 构建产物位于：`app/build/outputs/apk/release/app-release.apk`。
 
-## GitHub Actions 自动构建与固定签名
+## GitHub Actions 每日追更与自动发版
 
 仓库内置 `.github/workflows/build.yml`：
-* 推送到 `master` 或发起 PR 时自动拉取官方 `frpc` 内核、运行单元测试并产出 APK Artifact；
-* 在 GitHub Actions 页面点击 **Run workflow** 并填写 `frp_version`（例如 `0.73.0`），即可无需本地环境直接云端构建最新内核版本的 APK；
-* 推送 `v*` 标签（如 `git tag v1.1.1 && git push origin v1.1.1`）会自动创建 GitHub Release 并附带 APK。
+* **每日自动检测上游 `fatedier/frp`**：每天北京时间 10:00 自动检查最新 `fatedier/frp` Release：
+  * 若上游已发新版且本仓库尚未发版，自动拉取最新 `frpc` 内核、递增 `versionCode`、构建并自动发布新 Release（Tag 格式：`v<App版本>-frp<frp版本>`）；
+  * 若上游无新版，直接跳过构建（零无效构建、不重复发版）。
+* **每次 Push / 手动触发**：默认自动拉取最新 `fatedier/frp` 构建；在 Actions 页面点 **Run workflow** 可手动指定 `frp_version` 并一键发版。
+* **App 内直接更新**：打开应用点击顶部更新图标，自动检查本仓库最新 Release，有新版本时顶部亮绿点并支持一键下载安装。
 
 ### 配置固定签名（便于后续无损覆盖更新）
 

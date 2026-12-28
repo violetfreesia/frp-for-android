@@ -27,6 +27,10 @@ val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
+val baseVersionName = (project.findProperty("appVersionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.2.0"
+val dynamicVersionCode = (project.findProperty("appVersionCode") as? String)?.toIntOrNull() ?: 4
+val bundledFrpVersion = (project.findProperty("frpVersion") as? String)?.takeIf { it.isNotBlank() } ?: "0.72.1"
+
 android {
     namespace = "io.github.violetfreesia.frpc"
     compileSdk = 35
@@ -35,8 +39,11 @@ android {
         applicationId = "io.github.violetfreesia.frpc"
         minSdk = 29
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = dynamicVersionCode
+        versionName = baseVersionName
+
+        buildConfigField("String", "GITHUB_REPO", "\"violetfreesia/frp-for-android\"")
+        buildConfigField("String", "BUNDLED_FRP_VERSION", "\"$bundledFrpVersion\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")

@@ -1,6 +1,9 @@
-name: Build Android APK
+name: Build & Auto-Release Android APK
 
 on:
+  # 每天 UTC 02:00（北京时间 10:00）自动检测上游 fatedier/frp 是否有新版本
+  schedule:
+    - cron: "0 2 * * *"
   push:
     branches:
       - master
@@ -11,15 +14,112 @@ on:
   workflow_dispatch:
     inputs:
       frp_version:
-        description: "frp core version (e.g. 0.72.1)"
+        description: "frp core version (default: latest)"
         required: false
-        default: "0.72.1"
+        default: "latest"
+      publish_release:
+        description: "Publish GitHub Release even if not tagged"
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
 
 jobs:
+  check:
+    name: Check upstream frp version
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.detect.outputs.should_build }}
+      should_release: ${{ steps.detect.outputs.should_release }}
+      frp_version: ${{ steps.detect.outputs.frp_version }}
+      app_version: ${{ steps.detect.outputs.app_version }}
+      release_tag: ${{ steps.detect.outputs.release_tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve latest frp version & decide build
+        id: detect
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_FRP_VERSION: ${{ inputs.frp_version || 'latest' }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # 1. 读取当前 App 基础版本号
+          APP_VER=$(grep 'val baseVersionName' app/build.gradle.kts | sed -n 's/.*?: "\([0-9][0-9.]*\)".*/\1/p' | head -n 1)
+          APP_VER="${APP_VER:-1.2.0}"
+
+          # 2. 解析目标 frpc 版本（默认自动拉取 fatedier/frp 最新版）
+          if [ "$INPUT_FRP_VERSION" = "latest" ] || [ -z "$INPUT_FRP_VERSION" ]; then
+            LATEST_FRP_TAG=$(curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              "https://api.github.com/repos/fatedier/frp/releases/latest" \
+              | jq -r '.tag_name // empty')
+            if [ -z "$LATEST_FRP_TAG" ]; then
+              echo "❌ 无法获取 fatedier/frp 最新版本" >&2
+              exit 1
+            fi
+            FRP_VER="${LATEST_FRP_TAG#v}"
+          else
+            FRP_VER="${INPUT_FRP_VERSION#v}"
+          fi
+
+          # 3. 查询本仓库最新 Release Tag
+          CURRENT_RELEASE_TAG=$(curl -sS \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest" \
+            | jq -r '.tag_name // empty')
+
+          echo "App version:         ${APP_VER}"
+          echo "Target frp version:  ${FRP_VER}"
+          echo "Latest repo release: ${CURRENT_RELEASE_TAG:-<none>}"
+
+          TARGET_TAG="v${APP_VER}-frp${FRP_VER}"
+          SHOULD_BUILD="true"
+          SHOULD_RELEASE="false"
+
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            # 定时任务：仅当上游 frp 有新版本（尚未发过该 -frp<FRP_VER> Release）时才构建并发版
+            if [ "$CURRENT_RELEASE_TAG" = "$TARGET_TAG" ] || [[ "$CURRENT_RELEASE_TAG" == *"-frp${FRP_VER}" ]]; then
+              echo "✅ 已存在 frpc v${FRP_VER} 对应发版 (${CURRENT_RELEASE_TAG})，跳过本次构建。"
+              SHOULD_BUILD="false"
+            else
+              echo "🚀 检测到上游 frp 新版本 v${FRP_VER}，触发构建并自动发版 (${TARGET_TAG})！"
+              SHOULD_BUILD="true"
+              SHOULD_RELEASE="true"
+            fi
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TARGET_TAG="${REF_NAME}"
+            SHOULD_BUILD="true"
+            SHOULD_RELEASE="true"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            SHOULD_BUILD="true"
+            if [ "$INPUT_PUBLISH_RELEASE" = "true" ]; then
+              SHOULD_RELEASE="true"
+            fi
+          fi
+
+          {
+            echo "should_build=${SHOULD_BUILD}"
+            echo "should_release=${SHOULD_RELEASE}"
+            echo "frp_version=${FRP_VER}"
+            echo "app_version=${APP_VER}"
+            echo "release_tag=${TARGET_TAG}"
+          } >> "$GITHUB_OUTPUT"
+
   build:
+    name: Build & Publish APK (frpc v${{ needs.check.outputs.frp_version }})
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -35,9 +135,10 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Download official frpc binary (arm64-v8a)
+      - name: Download latest official frpc binary (arm64-v8a)
         env:
-          FRP_VERSION: ${{ inputs.frp_version || '0.72.1' }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FRP_VERSION: ${{ needs.check.outputs.frp_version }}
         run: |
           chmod +x ./scripts/download-frpc.sh
           ./scripts/download-frpc.sh "$FRP_VERSION"
@@ -57,26 +158,34 @@ jobs:
           fi
 
       - name: Run unit tests and build release APK
+        id: gradle_build
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.path }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APP_VER: ${{ needs.check.outputs.app_version }}
+          FRP_VER: ${{ needs.check.outputs.frp_version }}
         run: |
+          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           chmod +x ./gradlew
-          ./gradlew testDebugUnitTest assembleRelease --no-daemon
+          ./gradlew testDebugUnitTest assembleRelease \
+            -PappVersionName="${APP_VER}" \
+            -PappVersionCode="${VERSION_CODE}" \
+            -PfrpVersion="${FRP_VER}" \
+            --no-daemon
 
       - name: Clean temporary keystore
         if: always()
         run: rm -f "${RUNNER_TEMP}/release.jks"
 
-      - name: Rename output APK
+      - name: Prepare release APK
         id: apk
         env:
-          FRP_VERSION: ${{ inputs.frp_version || '0.72.1' }}
+          RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
         run: |
-          VERSION_TAG="${GITHUB_REF_NAME}"
-          OUT_NAME="frp-for-android-${VERSION_TAG}-frpc${FRP_VERSION}-arm64.apk"
+          OUT_NAME="frp-for-android-${RELEASE_TAG}-arm64.apk"
           cp app/build/outputs/apk/release/app-release.apk "${OUT_NAME}"
           echo "name=${OUT_NAME}" >> "$GITHUB_OUTPUT"
           ls -lh "${OUT_NAME}"
@@ -88,9 +197,17 @@ jobs:
           path: ${{ steps.apk.outputs.name }}
           retention-days: 30
 
-      - name: Create GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release
+        if: needs.check.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.check.outputs.release_tag }}
+          name: "v${{ needs.check.outputs.app_version }} (frpc v${{ needs.check.outputs.frp_version }})"
+          body: |
+            ### 更新内容
+            - 内置官方 `frpc` 内核版本：**`v${{ needs.check.outputs.frp_version }}`** (`arm64-v8a`)
+            - 应用版本：**`v${{ needs.check.outputs.app_version }}`** (`versionCode: ${{ steps.gradle_build.outputs.version_code }}`)
+
+            > 已配置固定 Release 签名时，可直接覆盖安装升级，保留应用内所有配置与 mTLS 证书。
           files: ${{ steps.apk.outputs.name }}
           generate_release_notes: true

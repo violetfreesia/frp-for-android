@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import io.github.violetfreesia.frpc.FrpcApplication
 import io.github.violetfreesia.frpc.data.CertRepository
+import io.github.violetfreesia.frpc.data.ReleaseInfo
 import io.github.violetfreesia.frpc.data.TomlGenerator
 import io.github.violetfreesia.frpc.model.CertBundleStatus
 import io.github.violetfreesia.frpc.model.FrpcConfig
@@ -37,6 +38,18 @@ class FrpcViewModel(private val app: FrpcApplication) {
     private val _saving = MutableStateFlow(false)
     val saving: StateFlow<Boolean> = _saving.asStateFlow()
 
+    private val _checkingUpdate = MutableStateFlow(false)
+    val checkingUpdate: StateFlow<Boolean> = _checkingUpdate.asStateFlow()
+
+    private val _releaseInfo = MutableStateFlow<ReleaseInfo?>(null)
+    val releaseInfo: StateFlow<ReleaseInfo?> = _releaseInfo.asStateFlow()
+
+    private val _updateError = MutableStateFlow<String?>(null)
+    val updateError: StateFlow<String?> = _updateError.asStateFlow()
+
+    private val _downloadProgress = MutableStateFlow<Float?>(null)
+    val downloadProgress: StateFlow<Float?> = _downloadProgress.asStateFlow()
+
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
@@ -44,6 +57,73 @@ class FrpcViewModel(private val app: FrpcApplication) {
     val logs: StateFlow<List<String>> = app.processManager.logs
     val frpcVersion: StateFlow<String?> = app.processManager.frpcVersion
     val lastError: StateFlow<String?> = app.processManager.lastError
+
+    val githubRepoUrl: String
+        get() = app.updateChecker.repoUrl
+
+    init {
+        checkForUpdates(silent = true)
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_checkingUpdate.value) return
+        scope.launch {
+            _checkingUpdate.value = true
+            _updateError.value = null
+            try {
+                val res = app.updateChecker.checkLatest(frpcVersion.value)
+                res.onSuccess { info ->
+                    _releaseInfo.value = info
+                    if (!silent) {
+                        if (info.hasUpdate) {
+                            emitMessage("发现新版本：${info.tagName}")
+                        } else {
+                            emitMessage("当前已是最新版本（${info.tagName}）")
+                        }
+                    }
+                }.onFailure { err ->
+                    _updateError.value = err.message ?: "检查更新失败"
+                    if (!silent) {
+                        emitMessage(err.message ?: "检查更新失败")
+                    }
+                }
+            } finally {
+                _checkingUpdate.value = false
+            }
+        }
+    }
+
+    fun downloadAndInstallLatest() {
+        val info = _releaseInfo.value ?: return
+        val apkUrl = info.apkUrl
+        if (apkUrl.isNullOrBlank()) {
+            emitMessage("该 Release 未附带 APK 文件，请前往 GitHub 查看")
+            return
+        }
+        if (_downloadProgress.value != null) return
+
+        scope.launch {
+            _downloadProgress.value = 0f
+            try {
+                val fileName = info.apkName ?: "${info.tagName}.apk"
+                val result = app.updateChecker.downloadApk(apkUrl, fileName) { progress ->
+                    _downloadProgress.value = progress
+                }
+                result.onSuccess { apkFile ->
+                    runCatching {
+                        val intent = app.updateChecker.buildInstallIntent(apkFile)
+                        app.startActivity(intent)
+                    }.onFailure { err ->
+                        emitMessage("调起安装器失败：${err.message}")
+                    }
+                }.onFailure { err ->
+                    emitMessage(err.message ?: "下载更新失败")
+                }
+            } finally {
+                _downloadProgress.value = null
+            }
+        }
+    }
 
     fun updateDraft(transform: (FrpcConfig) -> FrpcConfig) {
         _draftConfig.update(transform)

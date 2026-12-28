@@ -44,7 +44,9 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -77,6 +79,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
 import io.github.violetfreesia.frpc.ui.FrpcViewModel
 import io.github.violetfreesia.frpc.ui.components.TomlPreviewDialog
+import io.github.violetfreesia.frpc.ui.components.UpdateBottomSheet
 import io.github.violetfreesia.frpc.ui.screens.ProxiesScreen
 import io.github.violetfreesia.frpc.ui.screens.ServerMtlsScreen
 import io.github.violetfreesia.frpc.ui.screens.StatusLogsScreen
@@ -132,6 +135,7 @@ private fun FrpcMainApp(viewModel: FrpcViewModel) {
     val haptics = LocalHapticFeedback.current
     var selectedTab by remember { mutableIntStateOf(0) }
     var showTomlDialog by remember { mutableStateOf(false) }
+    var showUpdateSheet by remember { mutableStateOf(false) }
 
     val draftConfig by viewModel.draftConfig.collectAsState()
     val savedConfig by viewModel.savedConfig.collectAsState()
@@ -141,6 +145,10 @@ private fun FrpcMainApp(viewModel: FrpcViewModel) {
     val logs by viewModel.logs.collectAsState()
     val frpcVersion by viewModel.frpcVersion.collectAsState()
     val lastError by viewModel.lastError.collectAsState()
+    val checkingUpdate by viewModel.checkingUpdate.collectAsState()
+    val releaseInfo by viewModel.releaseInfo.collectAsState()
+    val updateError by viewModel.updateError.collectAsState()
+    val downloadProgress by viewModel.downloadProgress.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
@@ -198,33 +206,73 @@ private fun FrpcMainApp(viewModel: FrpcViewModel) {
                         )
                     }
 
-                    Surface(
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showTomlDialog = true
-                        },
-                        shape = RoundedCornerShape(999.dp),
-                        color = tokens.cardBg,
-                        border = BorderStroke(0.8.dp, tokens.cardBorder),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        // 检查更新按钮（有新版自动显示提示绿点）
+                        Surface(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showUpdateSheet = true
+                                if (releaseInfo == null && !checkingUpdate) {
+                                    viewModel.checkForUpdates(silent = false)
+                                }
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = tokens.cardBg,
+                            border = BorderStroke(
+                                0.8.dp,
+                                if (releaseInfo?.hasUpdate == true) tokens.emerald.copy(alpha = 0.55f) else tokens.cardBorder,
+                            ),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Code,
-                                contentDescription = "预览 TOML",
-                                modifier = Modifier.size(15.dp),
-                                tint = tokens.accent,
-                            )
-                            Text(
-                                text = "TOML",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.SemiBold,
-                                color = tokens.textPrimary,
-                            )
+                            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = "检查更新",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = if (releaseInfo?.hasUpdate == true) tokens.emerald else tokens.textSecondary,
+                                )
+                                if (releaseInfo?.hasUpdate == true) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(tokens.emerald)
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showTomlDialog = true
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = tokens.cardBg,
+                            border = BorderStroke(0.8.dp, tokens.cardBorder),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Code,
+                                    contentDescription = "预览 TOML",
+                                    modifier = Modifier.size(15.dp),
+                                    tint = tokens.accent,
+                                )
+                                Text(
+                                    text = "TOML",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary,
+                                )
+                            }
                         }
                     }
                 }
@@ -371,6 +419,20 @@ private fun FrpcMainApp(viewModel: FrpcViewModel) {
                 showTomlDialog = false
                 uiScope.launch { snackbarHostState.showSnackbar("已复制 frpc.toml 到剪贴板") }
             },
+        )
+    }
+
+    if (showUpdateSheet) {
+        UpdateBottomSheet(
+            currentFrpVersion = frpcVersion,
+            checking = checkingUpdate,
+            releaseInfo = releaseInfo,
+            errorMessage = updateError,
+            downloadProgress = downloadProgress,
+            repoUrl = viewModel.githubRepoUrl,
+            onCheckAgain = { viewModel.checkForUpdates(silent = false) },
+            onDownloadAndInstall = viewModel::downloadAndInstallLatest,
+            onDismiss = { showUpdateSheet = false },
         )
     }
 }
